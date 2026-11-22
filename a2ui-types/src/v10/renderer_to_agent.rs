@@ -11,7 +11,7 @@ use super::common_types::{FunctionCall, FunctionResponse};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RendererToAgentMessage {
-    /// Protocol version — always `"v1.0"`.
+    /// Protocol version — always `"1.0"`.
     pub version: String,
 
     /// Reports a user-initiated action from a component.
@@ -32,6 +32,59 @@ pub struct RendererToAgentMessage {
     /// Reports a renderer-side error.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<RendererError>,
+}
+
+impl RendererToAgentMessage {
+    /// Number of message payloads carried by this envelope.
+    pub fn payload_count(&self) -> usize {
+        [
+            self.action.is_some(),
+            self.call_agent_function.is_some(),
+            self.renderer_function_response.is_some(),
+            self.error.is_some(),
+        ]
+        .into_iter()
+        .filter(|present| *present)
+        .count()
+    }
+
+    /// Check the structural invariants the JSON Schema enforces.
+    pub fn validate_shape(&self) -> Result<(), String> {
+        if self.version != "1.0" {
+            return Err(format!(
+                "expected A2UI version \"1.0\", found {:?} (draft \"v1.0\" is not valid)",
+                self.version
+            ));
+        }
+        if self.payload_count() != 1 {
+            return Err(format!(
+                "expected exactly one message payload, found {}",
+                self.payload_count()
+            ));
+        }
+        if let Some(response) = &self.renderer_function_response {
+            if !response.is_valid() {
+                return Err(
+                    "rendererFunctionResponse must carry exactly one of \"value\" or \"error\""
+                        .to_string(),
+                );
+            }
+        }
+        if let Some(RendererError::Generic {
+            surface_id,
+            function_call_id,
+            ..
+        }) = &self.error
+        {
+            if surface_id.is_some() == function_call_id.is_some() {
+                return Err(
+                    "generic renderer errors must carry exactly one of \"surfaceId\" or \"functionCallId\""
+                        .to_string(),
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A user-initiated action event in v1.0.

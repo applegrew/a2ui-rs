@@ -48,14 +48,25 @@ pub fn parse_client_message_v09(
 pub fn parse_client_message_v10(
     raw_json: &[u8],
 ) -> Result<a2ui_types::v10::renderer_to_agent::RendererToAgentMessage, A2uiError> {
-    serde_json::from_slice(raw_json).map_err(A2uiError::Serialization)
+    let msg: a2ui_types::v10::renderer_to_agent::RendererToAgentMessage =
+        serde_json::from_slice(raw_json).map_err(A2uiError::Serialization)?;
+    msg.validate_shape().map_err(A2uiError::Other)?;
+    Ok(msg)
+}
+
+/// Check the structural invariants of a v1.0 agent-to-renderer message before
+/// it is serialized or validated against a schema.
+pub fn validate_agent_message_shape(
+    msg: &a2ui_types::v10::agent_to_renderer::AgentToRendererMessage,
+) -> Result<(), A2uiError> {
+    msg.validate_shape().map_err(A2uiError::Other)
 }
 
 /// Parse an incoming client-to-server message, auto-detecting the version
 /// from the JSON content.
 ///
-/// v0.9-family messages carry `"version": "v0.9"` or `"v0.9.1"`; v1.0 messages
-/// carry `"version": "v1.0"`.
+/// v0.9-family messages carry `"version": "v0.9"` or `"v0.9.1"`; stable v1.0
+/// messages carry `"version": "1.0"`. The draft `"v1.0"` token is rejected.
 ///
 /// # Returns
 /// An enum indicating which version was parsed.
@@ -74,11 +85,16 @@ pub fn parse_client_message_auto(raw_json: &[u8]) -> Result<ParsedClientMessage,
                 serde_json::from_value(value).map_err(A2uiError::Serialization)?;
             Ok(ParsedClientMessage::V09(msg))
         }
-        "v1.0" => {
+        "1.0" => {
             let msg: a2ui_types::v10::renderer_to_agent::RendererToAgentMessage =
                 serde_json::from_value(value).map_err(A2uiError::Serialization)?;
+            msg.validate_shape().map_err(A2uiError::Other)?;
             Ok(ParsedClientMessage::V10(msg))
         }
+        "v1.0" => Err(A2uiError::Other(
+            "draft A2UI version \"v1.0\" is not supported; stable A2UI 1.0 uses \"1.0\""
+                .to_string(),
+        )),
         other => Err(A2uiError::Other(format!(
             "unsupported A2UI protocol version: {other}"
         ))),
@@ -109,6 +125,200 @@ impl ParsedClientMessage {
     }
 }
 
+/// Validate a v1.0 agent-to-renderer message against the vendored stable
+/// envelope schema and the supplied catalog.
+pub fn validate_agent_message_v10(
+    msg: &a2ui_types::v10::agent_to_renderer::AgentToRendererMessage,
+    catalog: &serde_json::Value,
+    surface_id: &str,
+) -> Result<(), A2uiError> {
+    msg.validate_shape().map_err(A2uiError::Other)?;
+    let value = serde_json::to_value(msg).map_err(A2uiError::Serialization)?;
+    let registry = a2ui_validation::StableSchemaRegistry::new()
+        .with_catalog(catalog.clone())
+        .map_err(A2uiError::Validation)?;
+    let catalog = catalog.clone();
+    let default = msg
+        .create_surface
+        .as_ref()
+        .and_then(|surface| surface.catalog_id.as_deref());
+    registry
+        .validate_agent_to_renderer(
+            &value,
+            default,
+            &|catalog_id| {
+                if catalog_id.is_none()
+                    || catalog_id == catalog.get("catalogId").and_then(|v| v.as_str())
+                {
+                    Some(catalog.clone())
+                } else {
+                    None
+                }
+            },
+            surface_id,
+        )
+        .map_err(A2uiError::Validation)?;
+
+    let components = msg
+        .create_surface
+        .as_ref()
+        .and_then(|surface| surface.components.as_ref())
+        .or_else(|| {
+            msg.update_components
+                .as_ref()
+                .map(|update| &update.components)
+        });
+    if let Some(components) = components {
+        registry
+            .validate_composition(components, surface_id)
+            .map_err(A2uiError::Validation)?;
+    }
+    Ok(())
+}
+
+/// Validate a v1.0 agent-to-renderer message against multiple catalogs.
+///
+/// Components and function calls resolve their explicit `@catalogId` /
+/// `catalogId` first, then the surface default, then the only catalog when the
+/// set has exactly one entry.
+pub fn validate_agent_message_v10_with_catalogs(
+    msg: &a2ui_types::v10::agent_to_renderer::AgentToRendererMessage,
+    catalogs: &std::collections::HashMap<String, serde_json::Value>,
+    surface_id: &str,
+) -> Result<(), A2uiError> {
+    msg.validate_shape().map_err(A2uiError::Other)?;
+    if catalogs.is_empty() {
+        return Err(A2uiError::CatalogNotFound(
+            "no catalogs supplied for validation".to_string(),
+        ));
+    }
+    for catalog in catalogs.values() {
+        a2ui_validation::StableSchemaRegistry::new()
+            .with_catalog(catalog.clone())
+            .map_err(A2uiError::Validation)?;
+    }
+
+    let mut unique_catalogs = std::collections::HashMap::new();
+    for catalog in catalogs.values() {
+        if let Some(id) = catalog.get("catalogId").and_then(|value| value.as_str()) {
+            unique_catalogs
+                .entry(id.to_string())
+                .or_insert_with(|| catalog.clone());
+        }
+    }
+    let sole_unique = (unique_catalogs.len() == 1)
+        .then(|| unique_catalogs.values().next().cloned())
+        .flatten();
+    let default_catalog = msg
+        .create_surface
+        .as_ref()
+        .and_then(|surface| surface.catalog_id.as_deref());
+    let base = default_catalog
+        .and_then(|id| catalogs.get(id))
+        .cloned()
+        .or_else(|| sole_unique.clone())
+        .or_else(|| catalogs.values().next().cloned())
+        .expect("non-empty catalog map");
+
+    let registry = a2ui_validation::StableSchemaRegistry::new()
+        .with_catalog(base)
+        .map_err(A2uiError::Validation)?;
+    let resolve = |catalog_id: Option<&str>| -> Option<serde_json::Value> {
+        match catalog_id {
+            Some(id) => catalogs.get(id).cloned(),
+            None => default_catalog
+                .and_then(|id| catalogs.get(id).cloned())
+                .or_else(|| sole_unique.clone()),
+        }
+    };
+
+    let value = serde_json::to_value(msg).map_err(A2uiError::Serialization)?;
+    registry
+        .validate_agent_to_renderer(
+            &value,
+            default_catalog,
+            &|catalog_id| resolve(catalog_id),
+            surface_id,
+        )
+        .map_err(A2uiError::Validation)?;
+
+    let components = msg
+        .create_surface
+        .as_ref()
+        .and_then(|surface| surface.components.as_ref())
+        .or_else(|| {
+            msg.update_components
+                .as_ref()
+                .map(|update| &update.components)
+        });
+    if let Some(components) = components {
+        let mut type_catalogs: std::collections::HashMap<&str, std::collections::HashSet<&str>> =
+            std::collections::HashMap::new();
+        for catalog in unique_catalogs.values() {
+            let catalog_id = catalog
+                .get("catalogId")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            if let Some(component_map) = catalog
+                .get("components")
+                .and_then(|value| value.as_object())
+            {
+                for component_type in component_map.keys() {
+                    type_catalogs
+                        .entry(component_type)
+                        .or_default()
+                        .insert(catalog_id);
+                }
+            }
+        }
+        let ambiguous = type_catalogs
+            .values()
+            .any(|catalog_ids| catalog_ids.len() > 1);
+        if !ambiguous {
+            let resolve_type = |component_type: &str| -> Option<serde_json::Value> {
+                unique_catalogs.values().find_map(|catalog| {
+                    catalog
+                        .get("components")
+                        .and_then(|components| components.get(component_type))
+                        .map(|_| catalog.clone())
+                })
+            };
+            registry
+                .validate_composition_with(components, &resolve_type, surface_id)
+                .map_err(A2uiError::Validation)?;
+        }
+    }
+    Ok(())
+}
+
+/// Validate a v1.0 renderer-to-agent message against the vendored stable schema.
+pub fn validate_renderer_message_v10(
+    msg: &a2ui_types::v10::renderer_to_agent::RendererToAgentMessage,
+    surface_id: &str,
+) -> Result<(), A2uiError> {
+    msg.validate_shape().map_err(A2uiError::Other)?;
+    let value = serde_json::to_value(msg).map_err(A2uiError::Serialization)?;
+    a2ui_validation::StableSchemaRegistry::new()
+        .validate_renderer_to_agent(&value, surface_id)
+        .map_err(A2uiError::Validation)
+}
+
+/// Validate a v1.0 renderer-to-agent message and a `callAgentFunction` against
+/// the supplied catalog.
+pub fn validate_renderer_message_v10_with_catalog(
+    msg: &a2ui_types::v10::renderer_to_agent::RendererToAgentMessage,
+    catalog: &serde_json::Value,
+    surface_id: &str,
+) -> Result<(), A2uiError> {
+    msg.validate_shape().map_err(A2uiError::Other)?;
+    let value = serde_json::to_value(msg).map_err(A2uiError::Serialization)?;
+    a2ui_validation::StableSchemaRegistry::new()
+        .with_catalog(catalog.clone())
+        .map_err(A2uiError::Validation)?
+        .validate_renderer_to_agent_with_catalog(&value, catalog.clone(), surface_id)
+        .map_err(A2uiError::Validation)
+}
+
 /// Serialize a v0.9 server-to-client message to JSON bytes.
 pub fn serialize_message_v09(
     msg: &a2ui_types::v09::server_to_client::ServerToClientMessage,
@@ -120,6 +330,7 @@ pub fn serialize_message_v09(
 pub fn serialize_message_v10(
     msg: &a2ui_types::v10::agent_to_renderer::AgentToRendererMessage,
 ) -> Result<Vec<u8>, A2uiError> {
+    msg.validate_shape().map_err(A2uiError::Other)?;
     serde_json::to_vec(msg).map_err(A2uiError::Serialization)
 }
 
@@ -258,7 +469,7 @@ mod tests {
     #[test]
     fn test_parse_auto_detect_v10() {
         let raw = serde_json::to_vec(&json!({
-            "version": "v1.0",
+            "version": "1.0",
             "action": {
                 "name": "click",
                 "surfaceId": "s1",
@@ -284,7 +495,7 @@ mod tests {
     #[test]
     fn test_parse_v10_call_agent_function() {
         let raw = serde_json::to_vec(&json!({
-            "version": "v1.0",
+            "version": "1.0",
             "callAgentFunction": {
                 "surfaceId": "s1",
                 "functionCallId": "fc_1",
@@ -306,7 +517,7 @@ mod tests {
     #[test]
     fn test_serialize_v10() {
         let msg = a2ui_types::v10::agent_to_renderer::AgentToRendererMessage {
-            version: "v1.0".to_string(),
+            version: "1.0".to_string(),
             create_surface: Some(a2ui_types::v10::agent_to_renderer::CreateSurface {
                 surface_id: "s1".into(),
                 catalog_id: Some("https://example.com/catalog.json".to_string()),
@@ -324,7 +535,7 @@ mod tests {
 
         let bytes = serialize_message_v10(&msg).unwrap();
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(value["version"], "v1.0");
+        assert_eq!(value["version"], "1.0");
         assert!(value.get("createSurface").is_some());
     }
 }

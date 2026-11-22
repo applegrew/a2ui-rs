@@ -251,17 +251,68 @@ pub struct FunctionError {
 }
 
 /// The return response matching a `callAgentFunction` or `callRendererFunction` invocation.
+///
+/// Exactly one of `value` or `error` must be present. For `value`, an explicit
+/// JSON `null` is distinct from an absent value; use [`FunctionResponse::is_valid`]
+/// to check the wire invariant.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FunctionResponse {
     /// The unique ID matching the initiating function call.
     #[serde(rename = "functionCallId")]
     pub function_call_id: String,
 
-    /// The returned execution value.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// The returned execution value. `Some(Value::Null)` represents an explicit
+    /// JSON `null`; `None` means the property was absent.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub value: Option<serde_json::Value>,
 
     /// An error object indicating execution failure.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<FunctionError>,
+}
+
+fn deserialize_present_value<'de, D>(deserializer: D) -> Result<Option<serde_json::Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // The field is only visited when present, so wrapping in `Some` preserves an
+    // explicit JSON `null` instead of collapsing it to `None`.
+    serde_json::Value::deserialize(deserializer).map(Some)
+}
+
+impl FunctionResponse {
+    /// Build a successful response, including an explicit `null` value.
+    pub fn success(function_call_id: impl Into<String>, value: serde_json::Value) -> Self {
+        Self {
+            function_call_id: function_call_id.into(),
+            value: Some(value),
+            error: None,
+        }
+    }
+
+    /// Build a failed response.
+    pub fn failure(
+        function_call_id: impl Into<String>,
+        code: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            function_call_id: function_call_id.into(),
+            value: None,
+            error: Some(FunctionError {
+                code: code.into(),
+                message: message.into(),
+            }),
+        }
+    }
+
+    /// Validate the wire invariant: exactly one of `value` or `error` is present.
+    pub fn is_valid(&self) -> bool {
+        self.value.is_some() != self.error.is_some()
+    }
 }

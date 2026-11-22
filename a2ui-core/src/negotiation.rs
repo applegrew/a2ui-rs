@@ -1,7 +1,7 @@
-use a2ui_types::common::CatalogId;
+use a2ui_types::common::{CatalogId, SpecVersion};
 
 use crate::error::A2uiError;
-use crate::traits::{CatalogInfo, CatalogProvider};
+use crate::traits::{CatalogInfo, CatalogProvider, CatalogProviderV10};
 
 /// Result of a successful catalog negotiation.
 #[derive(Debug, Clone)]
@@ -11,6 +11,9 @@ pub struct NegotiationResult {
 
     /// Whether the catalog was provided inline by the client.
     pub is_inline: bool,
+
+    /// The protocol version the selected catalog targets.
+    pub spec_version: SpecVersion,
 }
 
 /// Negotiate the best catalog to use for a new surface.
@@ -42,6 +45,7 @@ pub fn negotiate_catalog(
             return Ok(NegotiationResult {
                 catalog_id: CatalogId::new(client_id.clone()),
                 is_inline: false,
+                spec_version: SpecVersion::V0_9_1,
             });
         }
     }
@@ -78,6 +82,7 @@ pub fn negotiate_catalog_with_inline(
                 return Ok(NegotiationResult {
                     catalog_id: CatalogId::new(client_id.clone()),
                     is_inline: true,
+                    spec_version: SpecVersion::V0_9_1,
                 });
             }
         }
@@ -87,12 +92,89 @@ pub fn negotiate_catalog_with_inline(
             return Ok(NegotiationResult {
                 catalog_id: CatalogId::new(first_inline.clone()),
                 is_inline: true,
+                spec_version: SpecVersion::V0_9_1,
             });
         }
     }
 
     // Fall back to pre-defined catalog negotiation
     negotiate_catalog(client_supported_ids, provider)
+}
+
+/// Negotiate a v1.0 catalog.
+///
+/// Iterates the renderer's preference order and returns the first catalog the
+/// provider advertises. Inline catalogs are only considered when the agent
+/// accepts them.
+pub fn negotiate_catalog_v10(
+    client_supported_ids: &[String],
+    provider: &dyn CatalogProviderV10,
+) -> Result<NegotiationResult, A2uiError> {
+    let server_ids: Vec<String> = provider
+        .available_catalogs()
+        .iter()
+        .map(|catalog| catalog.catalog_id.as_str().to_string())
+        .collect();
+    for client_id in client_supported_ids {
+        if server_ids.iter().any(|id| id == client_id) {
+            return Ok(NegotiationResult {
+                catalog_id: CatalogId::new(client_id.clone()),
+                is_inline: false,
+                spec_version: SpecVersion::V1_0,
+            });
+        }
+    }
+    Err(A2uiError::NegotiationFailed(format!(
+        "no compatible v1.0 catalog found. Renderer supports: {:?}, agent has: {:?}",
+        client_supported_ids, server_ids
+    )))
+}
+
+/// Negotiate a v1.0 catalog with optional inline catalogs.
+pub fn negotiate_catalog_v10_with_inline(
+    client_supported_ids: &[String],
+    client_inline_catalog_ids: &[String],
+    agent_accepts_inline: bool,
+    provider: &dyn CatalogProviderV10,
+) -> Result<NegotiationResult, A2uiError> {
+    if agent_accepts_inline && !client_inline_catalog_ids.is_empty() {
+        for client_id in client_supported_ids {
+            if client_inline_catalog_ids.contains(client_id) {
+                return Ok(NegotiationResult {
+                    catalog_id: CatalogId::new(client_id.clone()),
+                    is_inline: true,
+                    spec_version: SpecVersion::V1_0,
+                });
+            }
+        }
+        if let Some(first) = client_inline_catalog_ids.first() {
+            return Ok(NegotiationResult {
+                catalog_id: CatalogId::new(first.clone()),
+                is_inline: true,
+                spec_version: SpecVersion::V1_0,
+            });
+        }
+    }
+    negotiate_catalog_v10(client_supported_ids, provider)
+}
+
+/// Prefer a usable v1.0 catalog, falling back to an explicitly supported legacy
+/// catalog only when no v1.0 match exists.
+pub fn negotiate_preferring_v10(
+    client_supported_ids: &[String],
+    v10_provider: &dyn CatalogProviderV10,
+    legacy_provider: &dyn CatalogProvider,
+) -> Result<NegotiationResult, A2uiError> {
+    match negotiate_catalog_v10(client_supported_ids, v10_provider) {
+        Ok(result) => Ok(result),
+        Err(v10_error) => {
+            negotiate_catalog(client_supported_ids, legacy_provider).map_err(|legacy_error| {
+                A2uiError::NegotiationFailed(format!(
+                    "{v10_error}; legacy fallback failed: {legacy_error}"
+                ))
+            })
+        }
+    }
 }
 
 #[cfg(test)]

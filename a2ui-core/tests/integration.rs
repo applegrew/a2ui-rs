@@ -6,7 +6,7 @@ use a2ui_core::negotiation::*;
 use a2ui_core::prompt::*;
 use a2ui_core::traits::*;
 use a2ui_core::validation::*;
-use a2ui_types::common::CatalogId;
+use a2ui_types::common::{CatalogId, SpecVersion};
 use a2ui_types::v09::catalog::Catalog;
 
 use serde_json::json;
@@ -130,16 +130,16 @@ async fn full_v09_flow_negotiate_build_validate_send() {
 
     // 4. Build messages
     let create_msg =
-        CreateSurfaceBuilder::new("booking-surface", negotiation_result.catalog_id.as_str())
+        CreateSurfaceBuilderV09::new("booking-surface", negotiation_result.catalog_id.as_str())
             .send_data_model(true)
             .build();
 
-    let update_msg = UpdateComponentsBuilder::new("booking-surface")
+    let update_msg = UpdateComponentsBuilderV09::new("booking-surface")
         .add_component(json!({"id": "root", "component": "Column", "children": ["greeting"]}))
         .add_component(json!({"id": "greeting", "component": "Text", "text": "Hello!"}))
         .build();
 
-    let data_msg = UpdateDataModelBuilder::new("booking-surface")
+    let data_msg = UpdateDataModelBuilderV09::new("booking-surface")
         .path("/user/name")
         .value(json!("Alice"))
         .build();
@@ -311,4 +311,135 @@ fn negotiation_picks_highest_priority_client_catalog() {
         result.catalog_id.as_str(),
         "https://company.com/advanced.json"
     );
+}
+
+// ---------------------------------------------------------------------------
+// v1.0 negotiation
+// ---------------------------------------------------------------------------
+
+struct MockV10Provider {
+    ids: Vec<String>,
+}
+
+impl CatalogProviderV10 for MockV10Provider {
+    fn available_catalogs(&self) -> Vec<CatalogInfo> {
+        self.ids
+            .iter()
+            .map(|id| CatalogInfo {
+                catalog_id: CatalogId::new(id.clone()),
+                description: None,
+            })
+            .collect()
+    }
+
+    fn get_catalog(&self, id: &CatalogId) -> Option<a2ui_types::v10::catalog::Catalog> {
+        self.ids
+            .iter()
+            .any(|candidate| candidate == id.as_str())
+            .then(|| a2ui_types::v10::catalog::Catalog {
+                catalog_id: id.as_str().to_string(),
+                protocol_version: Some("1.0".to_string()),
+                instructions: None,
+                components: None,
+                functions: None,
+                metadata: None,
+                schema: None,
+                id: None,
+                title: None,
+                description: None,
+            })
+    }
+
+    fn get_catalog_schema(&self, _id: &CatalogId) -> Option<serde_json::Value> {
+        None
+    }
+}
+
+#[test]
+fn negotiates_v10_before_legacy() {
+    let v10 = MockV10Provider {
+        ids: vec!["https://example.com/basic_v1.json".to_string()],
+    };
+    let legacy_provider = MockCatalogProvider {
+        catalogs: vec![(
+            CatalogId::new("https://example.com/legacy.json"),
+            Catalog {
+                catalog_id: "https://example.com/legacy.json".to_string(),
+                components: None,
+                functions: None,
+                theme: None,
+            },
+            json!({}),
+        )],
+    };
+    let offered = vec![
+        "https://example.com/basic_v1.json".to_string(),
+        "https://example.com/legacy.json".to_string(),
+    ];
+    let result = negotiate_preferring_v10(&offered, &v10, &legacy_provider).unwrap();
+    assert_eq!(result.spec_version, SpecVersion::V1_0);
+    assert_eq!(
+        result.catalog_id.as_str(),
+        "https://example.com/basic_v1.json"
+    );
+}
+
+#[test]
+fn falls_back_to_legacy_when_no_v10_catalog_matches() {
+    let v10 = MockV10Provider { ids: vec![] };
+    let legacy_provider = MockCatalogProvider {
+        catalogs: vec![(
+            CatalogId::new("https://example.com/legacy.json"),
+            Catalog {
+                catalog_id: "https://example.com/legacy.json".to_string(),
+                components: None,
+                functions: None,
+                theme: None,
+            },
+            json!({}),
+        )],
+    };
+    let offered = vec!["https://example.com/legacy.json".to_string()];
+    let result = negotiate_preferring_v10(&offered, &v10, &legacy_provider).unwrap();
+    assert_eq!(result.spec_version, SpecVersion::V0_9_1);
+}
+
+#[test]
+fn validates_mixed_catalog_surface() {
+    let simplified: serde_json::Value = serde_json::from_str(include_str!(
+        "data/conformance/catalogs/simplified_catalog_v1_0.json"
+    ))
+    .unwrap();
+    let custom: serde_json::Value = serde_json::from_str(include_str!(
+        "data/conformance/catalogs/custom_catalog_v1_0.json"
+    ))
+    .unwrap();
+    let mut catalogs = std::collections::HashMap::new();
+    catalogs.insert("conformance/simplified".to_string(), simplified);
+    catalogs.insert("conformance/custom".to_string(), custom);
+
+    let message: a2ui_types::v10::agent_to_renderer::AgentToRendererMessage =
+        serde_json::from_value(json!({
+            "version": "1.0",
+            "createSurface": {
+                "surfaceId": "s1",
+                "components": [
+                    { "id": "root", "component": "Column", "children": ["chart"], "@catalogId": "conformance/simplified" },
+                    { "id": "chart", "component": "Gauge", "value": 0.5, "@catalogId": "conformance/custom" }
+                ]
+            }
+        }))
+        .unwrap();
+    validate_agent_message_v10_with_catalogs(&message, &catalogs, "s1").unwrap();
+
+    let mut broken = message.clone();
+    broken
+        .create_surface
+        .as_mut()
+        .unwrap()
+        .components
+        .as_mut()
+        .unwrap()[1] =
+        json!({"id": "chart", "component": "Gauge", "value": 0.5, "@catalogId": "missing"});
+    assert!(validate_agent_message_v10_with_catalogs(&broken, &catalogs, "s1").is_err());
 }

@@ -2,6 +2,7 @@ use async_trait::async_trait;
 
 use a2ui_types::common::CatalogId;
 use a2ui_types::v09::catalog::Catalog;
+use a2ui_types::v10::catalog::Catalog as CatalogV10;
 
 /// Metadata about a catalog available from the provider.
 #[derive(Debug, Clone)]
@@ -26,6 +27,18 @@ pub trait CatalogProvider: Send + Sync {
 
     /// Returns the raw JSON Schema for the given catalog ID.
     /// Used for validation and LLM prompt injection.
+    fn get_catalog_schema(&self, id: &CatalogId) -> Option<serde_json::Value>;
+}
+
+/// Trait for providing v1.0 catalogs to the library.
+///
+/// Kept separate from [`CatalogProvider`] so existing v0.9 implementations keep
+/// compiling. The raw document is preserved for validation and prompt building.
+pub trait CatalogProviderV10: Send + Sync {
+    fn available_catalogs(&self) -> Vec<CatalogInfo>;
+
+    fn get_catalog(&self, id: &CatalogId) -> Option<CatalogV10>;
+
     fn get_catalog_schema(&self, id: &CatalogId) -> Option<serde_json::Value>;
 }
 

@@ -158,16 +158,16 @@ mod tests {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "type": "object",
             "properties": {
-                "version": { "const": "v1.0" }
+                "version": { "const": "1.0" }
             },
             "required": ["version"],
             "unevaluatedProperties": false
         });
 
-        let valid = json!({"version": "v1.0"});
+        let valid = json!({"version": "1.0"});
         assert!(validate(&schema, &valid, "s1").is_ok());
 
-        let invalid = json!({"version": "v1.0", "unexpected": true});
+        let invalid = json!({"version": "1.0", "unexpected": true});
         assert!(validate(&schema, &invalid, "s1").is_err());
     }
 }

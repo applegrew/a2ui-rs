@@ -130,11 +130,11 @@ pub fn build_prompt_context_v10(
     let catalog_id = catalog.catalog_id.as_str();
 
     let protocol_description = format!(
-        r#"You are generating UI using the A2UI v1.0 protocol. A2UI is a JSON-based streaming protocol for agent-driven user interfaces.
+        r#"You are generating UI using the A2UI 1.0 protocol. A2UI is a JSON-based streaming protocol for agent-driven user interfaces.
 
 ## Protocol Rules
 
-1. Every message must be a JSON object with a "version" field set to "v1.0".
+1. Every message must be a JSON object with a "version" field set to "1.0".
 2. Each message must contain exactly ONE of: "createSurface", "updateComponents", "updateDataModel", "deleteSurface", "callRendererFunction", or "agentFunctionResponse".
 3. A surface must be created with "createSurface" before sending "updateComponents" or "updateDataModel" to it.
 4. Components use a flat adjacency list model — each component has a unique "id" and references children by their IDs.
@@ -152,25 +152,25 @@ pub fn build_prompt_context_v10(
     let examples = r#"### Example: Create a surface with an embedded component tree
 
 ```json
-{"version": "v1.0", "createSurface": {"surfaceId": "my_surface", "catalogId": "CATALOG_ID_HERE", "components": [{"id": "root", "component": "Column", "children": ["greeting"]}, {"id": "greeting", "component": "Text", "text": {"@path": "/greeting"}}], "dataModel": {"greeting": "Hello, world!"}}}
+{"version": "1.0", "createSurface": {"surfaceId": "my_surface", "catalogId": "CATALOG_ID_HERE", "components": [{"id": "root", "component": "Column", "children": ["greeting"]}, {"id": "greeting", "component": "Text", "text": {"@path": "/greeting"}}], "dataModel": {"greeting": "Hello, world!"}}}
 ```
 
 ### Example: Update components
 
 ```json
-{"version": "v1.0", "updateComponents": {"surfaceId": "my_surface", "components": [{"id": "root", "component": "Column", "children": ["greeting"]}, {"id": "greeting", "component": "Text", "text": "Hello, world!"}]}}
+{"version": "1.0", "updateComponents": {"surfaceId": "my_surface", "components": [{"id": "root", "component": "Column", "children": ["greeting"]}, {"id": "greeting", "component": "Text", "text": "Hello, world!"}]}}
 ```
 
 ### Example: Update the data model
 
 ```json
-{"version": "v1.0", "updateDataModel": {"surfaceId": "my_surface", "path": "/user/name", "value": "Alice"}}
+{"version": "1.0", "updateDataModel": {"surfaceId": "my_surface", "path": "/user/name", "value": "Alice"}}
 ```
 
 ### Example: Delete a surface
 
 ```json
-{"version": "v1.0", "deleteSurface": {"surfaceId": "my_surface"}}
+{"version": "1.0", "deleteSurface": {"surfaceId": "my_surface"}}
 ```
 "#
     .to_string();
@@ -242,17 +242,23 @@ mod tests {
     #[test]
     fn test_build_prompt_context_v10() {
         let catalog = V10Catalog {
-            catalog_id: "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json".to_string(),
+            catalog_id: "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
+                .to_string(),
             instructions: None,
             components: None,
             functions: None,
             protocol_version: Some("1.0".to_string()),
+            metadata: None,
+            schema: None,
+            id: None,
+            title: None,
+            description: None,
         };
         let schema = json!({"type": "object"});
 
         let ctx = build_prompt_context_v10(&catalog, &schema);
         assert_eq!(ctx.spec_version, SpecVersion::V1_0);
-        assert!(ctx.protocol_description.contains("v1.0"));
+        assert!(ctx.protocol_description.contains("1.0"));
         assert!(ctx.protocol_description.contains("callRendererFunction"));
         assert!(ctx.examples.contains("dataModel"));
         assert!(ctx.examples.contains("@path"));

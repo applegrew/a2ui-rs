@@ -7,11 +7,11 @@ use super::common_types::{FunctionCall, FunctionResponse};
 /// A single agent-to-renderer message in the v1.0 A2UI stream.
 ///
 /// Each message must contain exactly one of the six message types, plus a
-/// mandatory `version` field set to `"v1.0"`.
+/// mandatory `version` field set to `"1.0"`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentToRendererMessage {
-    /// Protocol version — always `"v1.0"`.
+    /// Protocol version — always `"1.0"`.
     pub version: String,
 
     /// Creates a new surface and begins rendering it.
@@ -31,11 +31,17 @@ pub struct AgentToRendererMessage {
     pub delete_surface: Option<DeleteSurface>,
 
     /// Executes a function locally on the renderer on behalf of the agent.
-    #[serde(rename = "callRendererFunction", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "callRendererFunction",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub call_renderer_function: Option<CallRendererFunction>,
 
     /// Returns the result of a renderer-initiated `callAgentFunction` request.
-    #[serde(rename = "agentFunctionResponse", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "agentFunctionResponse",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub agent_function_response: Option<FunctionResponse>,
 }
 
@@ -112,11 +118,66 @@ pub struct DeleteSurface {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CallRendererFunction {
+    /// The surface whose data model provides the evaluation context. If omitted,
+    /// the call executes in a surface-independent root context with an empty
+    /// data model.
+    #[serde(rename = "surfaceId", skip_serializing_if = "Option::is_none")]
+    pub surface_id: Option<SurfaceId>,
+
     /// A unique identifier for this invocation instance.
     #[serde(rename = "functionCallId")]
     pub function_call_id: String,
 
-    /// The description of the function call.
+    /// The description of the function call. v1.0 requires `catalogId` on this
+    /// call; validate it before sending.
     #[serde(rename = "callFunction")]
     pub call_function: FunctionCall,
+}
+
+impl AgentToRendererMessage {
+    /// Number of message payloads carried by this envelope.
+    pub fn payload_count(&self) -> usize {
+        [
+            self.create_surface.is_some(),
+            self.update_components.is_some(),
+            self.update_data_model.is_some(),
+            self.delete_surface.is_some(),
+            self.call_renderer_function.is_some(),
+            self.agent_function_response.is_some(),
+        ]
+        .into_iter()
+        .filter(|present| *present)
+        .count()
+    }
+
+    /// Check the structural invariants the JSON Schema enforces: the stable
+    /// wire token, exactly one payload, and a valid RPC response union.
+    pub fn validate_shape(&self) -> Result<(), String> {
+        if self.version != "1.0" {
+            return Err(format!(
+                "expected A2UI version \"1.0\", found {:?} (draft \"v1.0\" is not valid)",
+                self.version
+            ));
+        }
+        if self.payload_count() != 1 {
+            return Err(format!(
+                "expected exactly one message payload, found {}",
+                self.payload_count()
+            ));
+        }
+        if let Some(call) = &self.call_renderer_function {
+            if call.call_function.catalog_id.is_none() {
+                return Err("callRendererFunction.callFunction.catalogId is required".to_string());
+            }
+        }
+        if let Some(response) = &self.agent_function_response {
+            if !response.is_valid() {
+                return Err(
+                    "agentFunctionResponse must carry exactly one of \"value\" or \"error\""
+                        .to_string(),
+                );
+            }
+        }
+        Ok(())
+    }
 }

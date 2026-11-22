@@ -8,7 +8,7 @@ use a2ui_types::v10::common_types::{FunctionCall, FunctionResponse};
 // ---------------------------------------------------------------------------
 
 /// Builder for a v0.9 `createSurface` message.
-pub struct CreateSurfaceBuilder {
+pub struct CreateSurfaceBuilderV09 {
     surface_id: String,
     catalog_id: String,
     theme: Option<serde_json::Value>,
@@ -16,7 +16,7 @@ pub struct CreateSurfaceBuilder {
     spec_version: SpecVersion,
 }
 
-impl CreateSurfaceBuilder {
+impl CreateSurfaceBuilderV09 {
     pub fn new(surface_id: impl Into<String>, catalog_id: impl Into<String>) -> Self {
         Self {
             surface_id: surface_id.into(),
@@ -60,13 +60,13 @@ impl CreateSurfaceBuilder {
 }
 
 /// Builder for a v0.9 `updateComponents` message.
-pub struct UpdateComponentsBuilder {
+pub struct UpdateComponentsBuilderV09 {
     surface_id: String,
     components: Vec<serde_json::Value>,
     spec_version: SpecVersion,
 }
 
-impl UpdateComponentsBuilder {
+impl UpdateComponentsBuilderV09 {
     pub fn new(surface_id: impl Into<String>) -> Self {
         Self {
             surface_id: surface_id.into(),
@@ -106,14 +106,14 @@ impl UpdateComponentsBuilder {
 }
 
 /// Builder for a v0.9 `updateDataModel` message.
-pub struct UpdateDataModelBuilder {
+pub struct UpdateDataModelBuilderV09 {
     surface_id: String,
     path: Option<String>,
     value: Option<serde_json::Value>,
     spec_version: SpecVersion,
 }
 
-impl UpdateDataModelBuilder {
+impl UpdateDataModelBuilderV09 {
     pub fn new(surface_id: impl Into<String>) -> Self {
         Self {
             surface_id: surface_id.into(),
@@ -180,7 +180,7 @@ pub fn delete_surface_v09_with_version(
 // ---------------------------------------------------------------------------
 
 /// Builder for a v1.0 `createSurface` message.
-pub struct CreateSurfaceBuilderV10 {
+pub struct CreateSurfaceBuilder {
     surface_id: String,
     catalog_id: Option<String>,
     send_data_model: Option<bool>,
@@ -189,7 +189,7 @@ pub struct CreateSurfaceBuilderV10 {
     metadata: Option<serde_json::Value>,
 }
 
-impl CreateSurfaceBuilderV10 {
+impl CreateSurfaceBuilder {
     pub fn new(surface_id: impl Into<String>) -> Self {
         Self {
             surface_id: surface_id.into(),
@@ -220,9 +220,7 @@ impl CreateSurfaceBuilderV10 {
 
     /// Add a single component to the initial component tree.
     pub fn add_component(mut self, component: serde_json::Value) -> Self {
-        self.components
-            .get_or_insert_with(Vec::new)
-            .push(component);
+        self.components.get_or_insert_with(Vec::new).push(component);
         self
     }
 
@@ -234,7 +232,7 @@ impl CreateSurfaceBuilderV10 {
 
     pub fn build(self) -> v10::AgentToRendererMessage {
         v10::AgentToRendererMessage {
-            version: "v1.0".to_string(),
+            version: "1.0".to_string(),
             create_surface: Some(v10::CreateSurface {
                 surface_id: SurfaceId::new(self.surface_id),
                 catalog_id: self.catalog_id,
@@ -253,12 +251,12 @@ impl CreateSurfaceBuilderV10 {
 }
 
 /// Builder for a v1.0 `updateComponents` message.
-pub struct UpdateComponentsBuilderV10 {
+pub struct UpdateComponentsBuilder {
     surface_id: String,
     components: Vec<serde_json::Value>,
 }
 
-impl UpdateComponentsBuilderV10 {
+impl UpdateComponentsBuilder {
     pub fn new(surface_id: impl Into<String>) -> Self {
         Self {
             surface_id: surface_id.into(),
@@ -278,7 +276,7 @@ impl UpdateComponentsBuilderV10 {
 
     pub fn build(self) -> v10::AgentToRendererMessage {
         v10::AgentToRendererMessage {
-            version: "v1.0".to_string(),
+            version: "1.0".to_string(),
             create_surface: None,
             update_components: Some(v10::UpdateComponents {
                 surface_id: SurfaceId::new(self.surface_id),
@@ -293,13 +291,13 @@ impl UpdateComponentsBuilderV10 {
 }
 
 /// Builder for a v1.0 `updateDataModel` message.
-pub struct UpdateDataModelBuilderV10 {
+pub struct UpdateDataModelBuilder {
     surface_id: String,
     path: Option<String>,
     value: serde_json::Value,
 }
 
-impl UpdateDataModelBuilderV10 {
+impl UpdateDataModelBuilder {
     /// Create a data model update. The `value` is required in v1.0.
     pub fn new(surface_id: impl Into<String>, value: serde_json::Value) -> Self {
         Self {
@@ -316,7 +314,7 @@ impl UpdateDataModelBuilderV10 {
 
     pub fn build(self) -> v10::AgentToRendererMessage {
         v10::AgentToRendererMessage {
-            version: "v1.0".to_string(),
+            version: "1.0".to_string(),
             create_surface: None,
             update_components: None,
             update_data_model: Some(v10::UpdateDataModel {
@@ -334,7 +332,7 @@ impl UpdateDataModelBuilderV10 {
 /// Build a v1.0 `deleteSurface` message.
 pub fn delete_surface_v10(surface_id: impl Into<String>) -> v10::AgentToRendererMessage {
     v10::AgentToRendererMessage {
-        version: "v1.0".to_string(),
+        version: "1.0".to_string(),
         create_surface: None,
         update_components: None,
         update_data_model: None,
@@ -351,13 +349,23 @@ pub fn call_renderer_function_v10(
     function_call_id: impl Into<String>,
     call_function: FunctionCall,
 ) -> v10::AgentToRendererMessage {
+    call_renderer_function_v10_with_surface(Option::<String>::None, function_call_id, call_function)
+}
+
+/// Build a v1.0 `callRendererFunction` message with an explicit evaluation surface.
+pub fn call_renderer_function_v10_with_surface(
+    surface_id: Option<impl Into<String>>,
+    function_call_id: impl Into<String>,
+    call_function: FunctionCall,
+) -> v10::AgentToRendererMessage {
     v10::AgentToRendererMessage {
-        version: "v1.0".to_string(),
+        version: "1.0".to_string(),
         create_surface: None,
         update_components: None,
         update_data_model: None,
         delete_surface: None,
         call_renderer_function: Some(v10::CallRendererFunction {
+            surface_id: surface_id.map(SurfaceId::new),
             function_call_id: function_call_id.into(),
             call_function,
         }),
@@ -366,11 +374,9 @@ pub fn call_renderer_function_v10(
 }
 
 /// Build a v1.0 `agentFunctionResponse` message from a `FunctionResponse`.
-pub fn agent_function_response_v10(
-    response: FunctionResponse,
-) -> v10::AgentToRendererMessage {
+pub fn agent_function_response_v10(response: FunctionResponse) -> v10::AgentToRendererMessage {
     v10::AgentToRendererMessage {
-        version: "v1.0".to_string(),
+        version: "1.0".to_string(),
         create_surface: None,
         update_components: None,
         update_data_model: None,
@@ -387,7 +393,7 @@ mod tests {
 
     #[test]
     fn test_create_surface_builder() {
-        let msg = CreateSurfaceBuilder::new("my-surface", "https://example.com/catalog.json")
+        let msg = CreateSurfaceBuilderV09::new("my-surface", "https://example.com/catalog.json")
             .theme(json!({"primaryColor": "#FF0000"}))
             .send_data_model(true)
             .build();
@@ -402,7 +408,7 @@ mod tests {
 
     #[test]
     fn test_create_surface_builder_explicit_v09() {
-        let msg = CreateSurfaceBuilder::new("my-surface", "https://example.com/catalog.json")
+        let msg = CreateSurfaceBuilderV09::new("my-surface", "https://example.com/catalog.json")
             .spec_version(SpecVersion::V0_9)
             .build();
 
@@ -411,7 +417,7 @@ mod tests {
 
     #[test]
     fn test_update_components_builder() {
-        let msg = UpdateComponentsBuilder::new("s1")
+        let msg = UpdateComponentsBuilderV09::new("s1")
             .add_component(json!({"id": "root", "component": "Column", "children": ["t1"]}))
             .add_component(json!({"id": "t1", "component": "Text", "text": "Hello"}))
             .build();
@@ -422,7 +428,7 @@ mod tests {
 
     #[test]
     fn test_update_data_model_builder() {
-        let msg = UpdateDataModelBuilder::new("s1")
+        let msg = UpdateDataModelBuilderV09::new("s1")
             .path("/user/name")
             .value(json!("Alice"))
             .build();
@@ -441,14 +447,14 @@ mod tests {
 
     #[test]
     fn test_create_surface_builder_v10() {
-        let msg = CreateSurfaceBuilderV10::new("s1")
+        let msg = CreateSurfaceBuilder::new("s1")
             .catalog_id("https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json")
             .send_data_model(true)
             .add_component(json!({"id": "root", "component": "Column"}))
             .data_model(json!({"name": "Alice"}))
             .build();
 
-        assert_eq!(msg.version, "v1.0");
+        assert_eq!(msg.version, "1.0");
         let cs = msg.create_surface.unwrap();
         assert_eq!(cs.surface_id.as_str(), "s1");
         assert!(cs.catalog_id.is_some());
@@ -458,7 +464,7 @@ mod tests {
 
     #[test]
     fn test_update_data_model_builder_v10() {
-        let msg = UpdateDataModelBuilderV10::new("s1", json!("Alice"))
+        let msg = UpdateDataModelBuilder::new("s1", json!("Alice"))
             .path("/user/name")
             .build();
 
@@ -478,7 +484,9 @@ mod tests {
     fn test_call_renderer_function_v10() {
         let call = FunctionCall {
             call: "getScreenResolution".to_string(),
-            catalog_id: Some("https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json".to_string()),
+            catalog_id: Some(
+                "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json".to_string(),
+            ),
             args: Some(json!({"screenIndex": 0})),
         };
         let msg = call_renderer_function_v10("call_1", call);
@@ -499,5 +507,69 @@ mod tests {
         let resp = msg.agent_function_response.unwrap();
         assert_eq!(resp.function_call_id, "call_1");
         assert_eq!(resp.value.unwrap(), json!([1920, 1080]));
+    }
+}
+
+/// Backwards-compatible alias for the v1.0 builder.
+pub type CreateSurfaceBuilderV10 = CreateSurfaceBuilder;
+
+/// Backwards-compatible alias for the v1.0 builder.
+pub type UpdateComponentsBuilderV10 = UpdateComponentsBuilder;
+
+/// Backwards-compatible alias for the v1.0 builder.
+pub type UpdateDataModelBuilderV10 = UpdateDataModelBuilder;
+
+// ---------------------------------------------------------------------------
+// Stable 1.0 default facade
+// ---------------------------------------------------------------------------
+//
+// These unsuffixed entry points build stable A2UI 1.0. The older unsuffixed
+// builder types remain the explicit legacy (v0.9.1) path.
+
+/// Start a stable 1.0 `createSurface` message.
+pub fn create_surface(surface_id: impl Into<String>) -> CreateSurfaceBuilder {
+    CreateSurfaceBuilder::new(surface_id)
+}
+
+/// Start a stable 1.0 `updateComponents` message.
+pub fn update_components(surface_id: impl Into<String>) -> UpdateComponentsBuilder {
+    UpdateComponentsBuilder::new(surface_id)
+}
+
+/// Start a stable 1.0 `updateDataModel` message. `value` is required; use
+/// `serde_json::Value::Null` to delete the key at `path`.
+pub fn update_data_model(
+    surface_id: impl Into<String>,
+    value: serde_json::Value,
+) -> UpdateDataModelBuilder {
+    UpdateDataModelBuilder::new(surface_id, value)
+}
+
+/// Build a stable 1.0 `deleteSurface` message.
+pub fn delete_surface(surface_id: impl Into<String>) -> v10::AgentToRendererMessage {
+    delete_surface_v10(surface_id)
+}
+
+#[cfg(test)]
+mod default_facade_tests {
+    use super::*;
+
+    #[test]
+    fn default_facade_emits_stable_1_0() {
+        let message = create_surface("s1")
+            .catalog_id("cat")
+            .add_component(serde_json::json!({"id": "root", "component": "Text", "text": "Hi"}))
+            .build();
+        assert_eq!(message.version, "1.0");
+        assert!(message.validate_shape().is_ok());
+
+        let update = update_data_model("s1", serde_json::Value::Null)
+            .path("/gone")
+            .build();
+        assert_eq!(update.version, "1.0");
+        assert_eq!(
+            serde_json::to_value(&update).unwrap()["updateDataModel"]["value"],
+            serde_json::Value::Null
+        );
     }
 }

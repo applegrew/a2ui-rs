@@ -10,8 +10,8 @@ use super::catalog::Catalog;
 /// `a2uiRendererCapabilities`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RendererCapabilities {
-    /// The capabilities structure for v1.0.
-    #[serde(rename = "v1.0")]
+    /// The capabilities structure for v1.0. The stable capability key is `"1.0"`.
+    #[serde(rename = "1.0")]
     pub v10: RendererCapabilitiesV10,
 }
 
@@ -34,8 +34,8 @@ pub struct RendererCapabilitiesV10 {
 /// Agent capabilities for v1.0, advertised via Agent Card or transport initialization.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentCapabilities {
-    /// The capabilities structure for v1.0.
-    #[serde(rename = "v1.0")]
+    /// The capabilities structure for v1.0. The stable capability key is `"1.0"`.
+    #[serde(rename = "1.0")]
     pub v10: AgentCapabilitiesV10,
 }
 
@@ -47,6 +47,9 @@ pub struct AgentCapabilitiesV10 {
     pub supported_catalog_ids: Vec<String>,
 
     /// Whether the agent accepts inline catalogs from the renderer.
-    #[serde(rename = "acceptsInlineCatalogs", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "acceptsInlineCatalogs",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub accepts_inline_catalogs: Option<bool>,
 }

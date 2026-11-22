@@ -1,10 +1,10 @@
 # a2ui-rs
 
-A runtime-agnostic, **stateless** Rust toolkit implementing the [A2UI protocol](https://a2ui.org) (v0.9, v0.9.1, and v1.0) for server-side agent applications. It provides typed message models, catalog negotiation, LLM prompt generation, JSON Schema validation, and message builders — all as pure functions and minimal traits.
+A runtime-agnostic, **stateless** Rust toolkit implementing the [A2UI protocol](https://a2ui.org) (v0.9, v0.9.1, and stable v1.0) for server-side agent applications. It provides typed message models, catalog negotiation, LLM prompt generation, **A2UI Express** compilation/streaming, server-side macros, offline JSON Schema validation, and message builders — all as pure functions and minimal traits.
 
 **All session management, agent memory, and conversation state are owned by the agent harness (e.g. [Rig](https://github.com/0xPlaygrounds/rig)), not this library.**
 
-> **Note:** v1.0 is the current primary target. The v0.9-family modules (`v09`) are retained for compatibility; message builders default to emitting `"v0.9.1"` (the current production release).
+> **Note:** stable A2UI 1.0 is the default. The unsuffixed builders now emit `"1.0"` (the draft `"v1.0"` spelling is rejected); the legacy v0.9-family builders are named `*V09`. The `v10` type modules and `a2ui_core::express` are the primary APIs.
 
 ## Architecture
 
@@ -33,7 +33,7 @@ The library is a **toolkit**, not an engine. The harness calls into it; it never
 
 | Crate | Description |
 |-------|-------------|
-| **`a2ui-types`** | Serde-based typed models for v0.9, v0.9.1, and v1.0 messages, capabilities, catalogs, and data binding types. Pure data — no logic, no async. |
+| **`a2ui-types`** | Serde-based typed models for v0.9, v0.9.1, and v1.0 messages, capabilities, typed catalog definitions, batch lists, A2A data parts, and data binding types. Pure data — no logic, no async. |
 | **`a2ui-core`** | Traits (`ClientTransport`, `CatalogProvider`), pure functions for negotiation, validation, prompt building, message construction, and parsing. |
 | **`a2ui-validation`** | JSON Schema validation engine. Validates outgoing messages against catalog schemas and returns structured `ValidationError`s matching the spec's `VALIDATION_FAILED` format. |
 
@@ -59,7 +59,7 @@ a2ui-types/src/
     └── catalog.rs            # Catalog
 
 a2ui-core/src/
-├── traits.rs          # ClientTransport, CatalogProvider
+├── traits.rs          # ClientTransport, CatalogProvider, CatalogProviderV10
 ├── negotiation.rs     # negotiate_catalog(), negotiate_catalog_with_inline()
 ├── validation.rs      # validate_message(), parse_client_message_*(), serialize_message_*()
 ├── prompt.rs          # build_prompt_context_v09*(), build_prompt_context_v10()
@@ -146,18 +146,21 @@ let system_prompt = format!(
 
 ### 4. Construct & Validate Messages
 
+> This section shows the legacy v0.9.1 path with explicit `*V09` builders. New
+> integrations should use the stable 1.0 section below.
+
 ```rust
 use a2ui_core::message::*;
 use a2ui_core::validation::*;
 use serde_json::json;
 
 // Build a createSurface message (emits "v0.9.1" by default)
-let create_msg = CreateSurfaceBuilder::new("booking-surface", result.catalog_id.as_str())
+let create_msg = CreateSurfaceBuilderV09::new("booking-surface", result.catalog_id.as_str())
     .send_data_model(true)
     .build();
 
 // Build a component update
-let update_msg = UpdateComponentsBuilder::new("booking-surface")
+let update_msg = UpdateComponentsBuilderV09::new("booking-surface")
     .add_component(json!({"id": "root", "component": "Column", "children": ["greeting"]}))
     .add_component(json!({"id": "greeting", "component": "Text", "text": "Hello!"}))
     .build();
@@ -202,10 +205,10 @@ match parsed {
 }
 ```
 
-## Quick Start (v1.0)
+## Quick Start (stable v1.0)
 
-The v1.0 API lives under `a2ui_types::v10` and uses the reserved `@path` / `@call`
-keys for data bindings and function calls.
+The v1.0 API lives under `a2ui_types::v10` and uses the wire token `"1.0"` plus
+the reserved `@path` / `@call` keys for data bindings and function calls.
 
 ```rust
 use a2ui_core::message::*;
@@ -214,7 +217,7 @@ use a2ui_types::v10::common_types::FunctionCall;
 use serde_json::json;
 
 // createSurface can embed the initial component tree and data model
-let create_msg = CreateSurfaceBuilderV10::new("booking-surface")
+let create_msg = CreateSurfaceBuilder::new("booking-surface")
     .catalog_id("https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json")
     .add_component(json!({"id": "root", "component": "Column", "children": ["greeting"]}))
     .add_component(json!({"id": "greeting", "component": "Text", "text": {"@path": "/greeting"}}))
@@ -222,6 +225,7 @@ let create_msg = CreateSurfaceBuilderV10::new("booking-surface")
     .build();
 
 let bytes = serialize_message_v10(&create_msg)?;
+// serialize_message_v10 checks the envelope shape, including the "1.0" token.
 
 // Execute a function on the renderer
 let call = FunctionCall {
@@ -231,6 +235,67 @@ let call = FunctionCall {
 };
 let call_msg = call_renderer_function_v10("call_123", call);
 ```
+
+## Express and server-side macros
+
+Express is an inference-side notation: the model writes compact calls, and this
+library lowers them to stable 1.0 messages. It never sends anything or owns a
+session.
+
+```rust
+use a2ui_core::express::{
+    compile_str, build_express_prompt, CatalogSet, CompileOptions,
+    MacroDef, MacroParam, MacroParamType, MacroRegistry, TemplateComponent,
+    TemplateValue,
+};
+use serde_json::json;
+
+let catalog: serde_json::Value = serde_json::from_str(include_str!("basic_catalog.json"))?;
+let catalogs = CatalogSet::from_json([catalog])?;
+
+// A macro is server-side code, never wire protocol.
+let flight = MacroDef::new(
+    "FlightCard",
+    TemplateComponent::new("Card").arg(
+        "child",
+        TemplateValue::component(
+            TemplateComponent::new("Column").arg(
+                "children",
+                TemplateValue::List(vec![
+                    TemplateValue::component(
+                        TemplateComponent::new("Text")
+                            .arg("text", TemplateValue::Literal(json!("# OS 87"))),
+                    ),
+                    TemplateValue::component(
+                        TemplateComponent::new("Text")
+                            .arg("text", TemplateValue::param("status")),
+                    ),
+                ]),
+            ),
+        ),
+    ),
+)
+.param(MacroParam::required("status", MacroParamType::Any));
+let macros = MacroRegistry::new().with(flight)?;
+
+// Prompt the model.
+let prompt = build_express_prompt(&catalogs, Some(&macros), &[]);
+
+// Compile its response. `$/flight/status` is preserved as an @path binding.
+let block = compile_str(
+    "$/flight/status = \"Boarding\"\nroot = FlightCard($/flight/status)",
+    &catalogs,
+    Some(&macros),
+    &CompileOptions::default(),
+)?;
+let messages = block.messages; // createSurface with ordinary catalog components
+```
+
+For streaming responses, use `ExpressStream` (caller-owned state) with `feed`
+and `finish`. For whole responses, `parse_response` extracts `<a2ui>` blocks and
+compiles each one. `ExpressError` carries source spans and a
+`refinement_hint()` payload for a harness's own correction loop; the library
+never calls a model.
 
 ## Handle Validation Errors
 
@@ -270,8 +335,9 @@ match validate_message(&llm_output_json, &catalog_schema, "my-surface") {
 | Check rules | `CheckRule` | `CheckRule` | `CheckRule` (structured `ValidationResult`) |
 | Data model sync | `sendDataModel` | `sendDataModel` | `sendDataModel` |
 | Capabilities | `ClientCapabilities` / `ServerCapabilities` | same | `RendererCapabilities` / `AgentCapabilities` |
-| Version field | `"v0.9"` | `"v0.9"` or `"v0.9.1"` | `"v1.0"` |
-| Catalog negotiation | ✓ | ✓ | ✓ (mixable catalogs) |
+| Version field | `"v0.9"` | `"v0.9"` or `"v0.9.1"` | `"1.0"` |
+| Express / macros | — | — | ✓ (inference-side) |
+| Catalog negotiation | ✓ | ✓ | ✓ (mixable catalogs; `CatalogProviderV10`) |
 | Message validation | ✓ | ✓ | ✓ |
 | Prompt generation | ✓ | ✓ | ✓ |
 
@@ -285,22 +351,63 @@ match validate_message(&llm_output_json, &catalog_schema, "my-surface") {
 
 ### v1.0 validation note
 
-The official v1.0 envelope schemas (`agent_to_renderer.json`, `renderer_to_agent.json`)
-reference `common_types.json` and `catalog.json` via relative `$ref`. `a2ui_validation`
-validates against whatever self-contained schema the harness supplies (it does not
-bundle or resolve the official spec files). To validate v1.0 messages against the full
-envelope schema, pass a schema that has been bundled/resolved (e.g. via a JSON Schema
-bundler) or a catalog-specific schema. The `jsonschema` backend supports JSON Schema
-draft 2020-12 (including `unevaluatedProperties`).
+`a2ui_validation::StableSchemaRegistry` bundles the official stable 1.0 schemas
+(vendored, offline) and resolves their relative `$ref`s locally. Register the
+catalog with `with_catalog`, then use `validate_agent_to_renderer`,
+`validate_renderer_to_agent`, `validate_component`, or
+`validate_renderer_data_model`. `a2ui_core::validation::validate_agent_message_v10`
+wraps the common case. Catalogs must declare `"protocolVersion": "1.0"`; schema
+references are never fetched over the network.
 
-## TODO
+## Batch lists and A2A
 
-- **Typed v1.0 `CatalogProvider`**: The `CatalogProvider` trait's `get_catalog` still
-  returns the v0.9 `a2ui_types::v09::catalog::Catalog` type. v1.0 negotiation and
-  prompt building don't depend on it (they use catalog IDs and raw schemas), but a
-  fully v1.0-typed provider is not yet available. Add a v1.0 catalog-returning trait
-  (or make `CatalogProvider` version-agnostic) so v1.0 harnesses can supply a typed
-  `a2ui_types::v10::catalog::Catalog`.
+`a2ui_types::v10::a2a` models the v1.0 batch list and wrapper schemas plus the
+A2A `DataPart` envelope:
+
+```rust
+use a2ui_types::v10::a2a::{AgentToRendererList, A2aDataPart, A2UI_MIME_TYPE};
+
+let list = AgentToRendererList::new(messages);
+let wrapped = list.clone().into_wrapper(); // {"messages": [...]}
+let part = A2aDataPart::new(list.0);        // {"data": [...], "kind": "data",
+                                           //  "metadata": {"mimeType": "application/a2ui+json"}}
+assert!(part.is_a2ui());
+```
+
+`a2ui_types::v10::catalog::Catalog` now exposes typed `ComponentDefinition` and
+`FunctionDefinition` maps (including `allowedParents`, `allowedChildren`,
+`returnType`, `allowedCallers`, and `requiresUserActivation`) while preserving
+unknown JSON Schema keywords losslessly.
+
+## Upstream interop check
+
+`./scripts/check-a2ui-web-core.sh` compiles the `FlightCard` Express/macro
+example, feeds the resulting stable 1.0 messages into the upstream
+`@a2ui/web_core@0.15.0` v1.0 `MessageProcessor`, and verifies the surface,
+component tree, data model, a renderer action, a data-model update, and surface
+deletion. Node is required. The published visual React/Lit packages do not expose a v1.0
+entry point, but the pinned upstream React renderer source was built and used to
+render the same message stream; see `interop/visual/` for the screenshot and
+reproduction notes.
+
+## Known gaps
+
+- Legacy-envelope Express emission (v0.9/v0.9.1) and the Elemental/Atom formats are
+  out of scope for this release.
+- The pinned upstream Express compiler suite (132 v1.0 cases) and the response
+  `unwrap`/`wrap` cases (29) are wired as tests. Streaming, decompiler, prompt
+  snippets, and macro conformance corpora are not wired yet.
+- The Core conformance runner now executes positive v1.0 envelope validation,
+  stateful message processing (29 cases), data-model pointer operations (23),
+  data deletion/pointer application (14), and path resolution (11). Topology,
+  expression/function evaluation, RPC routing, and negative cases remain skipped.
+- Macro `on_error` (`Raise` / `Passthrough`) and `${param}` interpolation with
+  `Upper`/`Lower`/`Trim`/`ToString` transforms are implemented. Deferred/scoped
+  nested macros and the full upstream macro corpus are still partial.
+- Headless upstream `web_core` 1.0 interop passes, and the pinned upstream React
+  renderer was built and visually verified (`interop/visual/`). The published npm
+  renderer packages still lack a v1.0 entry point, so the full scripted
+  `conformance/e2e` live-pair still requires building the pinned workspace.
 
 ## Dependencies
 
